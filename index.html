@@ -1,0 +1,386 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>decision-gate explorer</title>
+<style>
+:root{--bg:#0b0b0c;--card:#151517;--line:#2a2a2e;--text:#ececec;--mute:#9a9aa2;--gold:#FFD60A;--red:#ff6b6b}
+*{box-sizing:border-box}
+body{margin:0 auto;max-width:960px;padding:16px;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,sans-serif}
+h1{margin:0;color:var(--gold);font-size:24px}
+h2{margin:24px 0 8px;font-size:16px}
+p{color:var(--mute);margin:6px 0 12px}
+textarea{width:100%;height:150px;background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:8px;font:12px ui-monospace,monospace}
+button{background:var(--gold);color:#111;border:0;border-radius:6px;padding:7px 14px;font-weight:600;cursor:pointer;margin-right:8px}
+.badge{display:inline-block;border:1px solid var(--gold);color:var(--gold);border-radius:99px;padding:0 10px;font-size:12px}
+label{display:block;margin:10px 0 0}
+input[type=range]{width:100%;accent-color:var(--gold)}
+input[type=number]{width:80px;background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:4px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-top:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px;color:var(--mute);font-size:12px}
+.card b{display:block;color:var(--text);font-size:24px}
+.scroll{overflow:auto;max-height:420px;border:1px solid var(--line);border-radius:8px}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{padding:4px 8px;text-align:left;border-bottom:1px solid var(--line);white-space:nowrap}
+th{position:sticky;top:0;background:var(--card)}
+.accept{color:var(--gold)}.reject{color:var(--red)}
+#error{color:var(--red);min-height:1.5em;margin-top:6px}
+svg{display:block;width:100%;max-width:600px;height:auto;background:var(--card);border-radius:8px}
+svg text{fill:var(--mute);font-size:11px}
+</style>
+</head>
+<body>
+<h1>decision-gate</h1>
+<p>Choose which model answers to accept automatically and which to send to a person. This page runs no model and sends your data nowhere.</p>
+
+<textarea id="input" spellcheck="false" aria-label="JSONL input" placeholder='{"id":"a1","type":"noul","noul":0.975,"gold":true}'></textarea>
+<div>
+  <button id="run">Run on this text</button><button id="load">Load demo data</button>
+  <input type="file" id="file" accept=".jsonl,.json,.txt" aria-label="Open JSONL file">
+  <span class="badge" id="badge" hidden>demo data (synthetic, not model output)</span>
+</div>
+<div id="error" role="alert"></div>
+
+<label>Accept when confidence is at least <b id="acceptValue"></b>
+  <input type="range" id="accept" min="0" max="1" step="0.01" value="0.9"></label>
+<label>Send to review when at least <b id="reviewValue"></b> (below this is rejected)
+  <input type="range" id="review" min="0" max="1" step="0.01" value="0.6"></label>
+<label>A score is correct within <input type="number" id="tolerance" min="0" step="0.01" value="0.1"> of its gold value</label>
+
+<div id="results" hidden>
+  <div class="cards">
+    <div class="card">accept<b id="nAccept" class="accept"></b></div>
+    <div class="card">review<b id="nReview"></b></div>
+    <div class="card">reject<b id="nReject" class="reject"></b></div>
+    <div class="card">accuracy on accepted<b id="accuracy"></b><span id="accuracyNote"></span></div>
+    <div class="card">calibration error (ECE)<b id="ece"></b><span id="eceNote"></span></div>
+  </div>
+  <h2>Calibration (10 confidence bins, gold-labelled records)</h2>
+  <p>Gold bars show observed accuracy. The white tick shows mean confidence. A tick above its bar means overconfidence. Under each bin: its lower edge, then its record count. Small bins are noisy.</p>
+  <svg id="chart" viewBox="0 0 360 240" role="img" aria-label="Accuracy and mean confidence per bin"></svg>
+  <h2>Routed records</h2>
+  <p id="tableNote"></p>
+  <div class="scroll"><table>
+    <thead><tr><th>id</th><th>type</th><th>answer</th><th>confidence</th><th>gold</th><th>correct</th><th>route</th></tr></thead>
+    <tbody id="rows"></tbody>
+  </table></div>
+  <p><button id="download">Download routed JSONL</button></p>
+</div>
+
+<script type="text/plain" id="demo">
+{"id": "demo-001", "type": "choice", "choice": "shipping", "confidence": 0.926, "probabilities": {"shipping": 0.926, "returns": 0.038, "billing": 0.036}, "gold": "shipping", "note": "synthetic demo data"}
+{"id": "demo-002", "type": "noul", "noul": 0.358, "gold": false, "note": "synthetic demo data"}
+{"id": "demo-003", "type": "score", "score": 0.25, "confidence": 0.574, "gold": 0.27, "note": "synthetic demo data"}
+{"id": "demo-004", "type": "choice", "choice": "returns", "confidence": 0.956, "probabilities": {"returns": 0.956, "billing": 0.037, "shipping": 0.007}, "gold": "returns", "note": "synthetic demo data"}
+{"id": "demo-005", "type": "noul", "noul": 0.014, "gold": false, "note": "synthetic demo data"}
+{"id": "demo-006", "type": "score", "score": 0.44, "confidence": 0.544, "gold": 0.64, "note": "synthetic demo data"}
+{"id": "demo-007", "type": "choice", "choice": "billing", "confidence": 0.997, "probabilities": {"billing": 0.997, "returns": 0.002, "shipping": 0.001}, "gold": "billing", "note": "synthetic demo data"}
+{"id": "demo-008", "type": "noul", "noul": 0.176, "gold": false, "note": "synthetic demo data"}
+{"id": "demo-009", "type": "score", "score": 0.54, "confidence": 0.739, "gold": 0.53, "note": "synthetic demo data"}
+{"id": "demo-010", "type": "choice", "choice": "shipping", "confidence": 0.99, "probabilities": {"shipping": 0.99, "returns": 0.005, "billing": 0.005}, "gold": "shipping", "note": "synthetic demo data"}
+{"id": "demo-011", "type": "noul", "noul": 0.966, "gold": true, "note": "synthetic demo data"}
+{"id": "demo-012", "type": "score", "score": 0.47, "confidence": 0.93, "gold": 0.48, "note": "synthetic demo data"}
+{"id": "demo-013", "type": "choice", "choice": "returns", "confidence": 0.662, "probabilities": {"returns": 0.662, "billing": 0.18, "shipping": 0.158}, "gold": "billing", "note": "synthetic demo data"}
+{"id": "demo-014", "type": "noul", "noul": 0.935, "gold": true, "note": "synthetic demo data"}
+{"id": "demo-015", "type": "score", "score": 0.24, "confidence": 0.872, "gold": 0.27, "note": "synthetic demo data"}
+{"id": "demo-016", "type": "choice", "choice": "billing", "confidence": 0.977, "probabilities": {"billing": 0.977, "returns": 0.015, "shipping": 0.008}, "gold": "billing", "note": "synthetic demo data"}
+{"id": "demo-017", "type": "noul", "noul": 0.468, "note": "synthetic demo data"}
+{"id": "demo-018", "type": "score", "score": 0.4, "confidence": 0.666, "gold": 0.57, "note": "synthetic demo data"}
+{"id": "demo-019", "type": "choice", "choice": "returns", "confidence": 0.848, "probabilities": {"returns": 0.848, "billing": 0.127, "shipping": 0.025}, "gold": "returns", "note": "synthetic demo data"}
+{"id": "demo-020", "type": "noul", "noul": 0.454, "gold": true, "note": "synthetic demo data"}
+{"id": "demo-021", "type": "score", "score": 0.59, "confidence": 0.996, "gold": 0.54, "note": "synthetic demo data"}
+{"id": "demo-022", "type": "choice", "choice": "billing", "confidence": 0.642, "probabilities": {"billing": 0.642, "returns": 0.306, "shipping": 0.052}, "gold": "billing", "note": "synthetic demo data"}
+{"id": "demo-023", "type": "noul", "noul": 0.917, "gold": false, "note": "synthetic demo data"}
+{"id": "demo-024", "type": "score", "score": 0.33, "confidence": 0.784, "gold": 0.34, "note": "synthetic demo data"}
+{"id": "demo-025", "type": "choice", "choice": "billing", "confidence": 0.701, "probabilities": {"billing": 0.701, "returns": 0.159, "shipping": 0.14}, "gold": "billing", "note": "synthetic demo data"}
+{"id": "demo-026", "type": "noul", "noul": 0.128, "gold": false, "note": "synthetic demo data"}
+{"id": "demo-027", "type": "score", "score": 0.37, "confidence": 0.644, "gold": 0.54, "note": "synthetic demo data"}
+{"id": "demo-028", "type": "choice", "choice": "returns", "confidence": 0.912, "probabilities": {"returns": 0.912, "billing": 0.049, "shipping": 0.039}, "gold": "returns", "note": "synthetic demo data"}
+{"id": "demo-029", "type": "noul", "noul": 0.974, "gold": true, "note": "synthetic demo data"}
+{"id": "demo-030", "type": "score", "score": 0.36, "confidence": 0.854, "gold": 0.36, "note": "synthetic demo data"}
+{"id": "demo-031", "type": "choice", "choice": "shipping", "confidence": 0.886, "probabilities": {"shipping": 0.886, "returns": 0.072, "billing": 0.042}, "gold": "shipping", "note": "synthetic demo data"}
+{"id": "demo-032", "type": "noul", "noul": 0.015, "gold": false, "note": "synthetic demo data"}
+{"id": "demo-033", "type": "score", "score": 0.47, "confidence": 0.756, "gold": 0.66, "note": "synthetic demo data"}
+{"id": "demo-034", "type": "choice", "choice": "shipping", "confidence": 0.54, "probabilities": {"shipping": 0.54, "returns": 0.302, "billing": 0.158}, "note": "synthetic demo data"}
+{"id": "demo-035", "type": "noul", "noul": 0.105, "gold": false, "note": "synthetic demo data"}
+{"id": "demo-036", "type": "score", "score": 0.33, "confidence": 0.996, "gold": 0.34, "note": "synthetic demo data"}
+{"id": "demo-037", "type": "choice", "choice": "returns", "confidence": 0.92, "probabilities": {"returns": 0.92, "billing": 0.058, "shipping": 0.022}, "gold": "returns", "note": "synthetic demo data"}
+{"id": "demo-038", "type": "noul", "noul": 0.174, "gold": true, "note": "synthetic demo data"}
+{"id": "demo-039", "type": "score", "score": 0.43, "confidence": 0.995, "gold": 0.46, "note": "synthetic demo data"}
+{"id": "demo-040", "type": "choice", "choice": "billing", "confidence": 0.537, "probabilities": {"billing": 0.537, "returns": 0.254, "shipping": 0.209}, "gold": "returns", "note": "synthetic demo data"}
+{"id": "demo-041", "type": "noul", "noul": 0.622, "gold": false, "note": "synthetic demo data"}
+{"id": "demo-042", "type": "score", "score": 0.26, "confidence": 0.854, "gold": 0.28, "note": "synthetic demo data"}
+{"id": "demo-043", "type": "choice", "choice": "returns", "confidence": 0.948, "probabilities": {"returns": 0.948, "billing": 0.037, "shipping": 0.015}, "gold": "returns", "note": "synthetic demo data"}
+{"id": "demo-044", "type": "noul", "noul": 0.966, "gold": true, "note": "synthetic demo data"}
+{"id": "demo-045", "type": "score", "score": 0.65, "confidence": 0.734, "gold": 0.49, "note": "synthetic demo data"}
+{"id": "demo-046", "type": "choice", "choice": "billing", "confidence": 0.764, "probabilities": {"billing": 0.764, "returns": 0.167, "shipping": 0.069}, "gold": "billing", "note": "synthetic demo data"}
+{"id": "demo-047", "type": "noul", "noul": 0.575, "gold": true, "note": "synthetic demo data"}
+{"id": "demo-048", "type": "score", "score": 0.58, "confidence": 0.824, "gold": 0.55, "note": "synthetic demo data"}
+{"id": "demo-049", "type": "choice", "choice": "returns", "confidence": 0.666, "probabilities": {"returns": 0.666, "billing": 0.275, "shipping": 0.059}, "gold": "billing", "note": "synthetic demo data"}
+{"id": "demo-050", "type": "noul", "noul": 0.644, "gold": false, "note": "synthetic demo data"}
+{"id": "demo-051", "type": "score", "score": 0.22, "confidence": 0.837, "note": "synthetic demo data"}
+{"id": "demo-052", "type": "choice", "choice": "shipping", "confidence": 0.943, "probabilities": {"shipping": 0.943, "returns": 0.042, "billing": 0.015}, "gold": "shipping", "note": "synthetic demo data"}
+{"id": "demo-053", "type": "noul", "noul": 0.082, "gold": false, "note": "synthetic demo data"}
+{"id": "demo-054", "type": "score", "score": 0.25, "confidence": 0.916, "gold": 0.41, "note": "synthetic demo data"}
+{"id": "demo-055", "type": "choice", "choice": "billing", "confidence": 0.861, "probabilities": {"billing": 0.861, "returns": 0.104, "shipping": 0.035}, "gold": "billing", "note": "synthetic demo data"}
+{"id": "demo-056", "type": "noul", "noul": 0.582, "gold": false, "note": "synthetic demo data"}
+{"id": "demo-057", "type": "score", "score": 0.25, "confidence": 0.758, "gold": 0.43, "note": "synthetic demo data"}
+{"id": "demo-058", "type": "choice", "choice": "returns", "confidence": 0.574, "probabilities": {"returns": 0.574, "billing": 0.294, "shipping": 0.132}, "gold": "billing", "note": "synthetic demo data"}
+{"id": "demo-059", "type": "noul", "noul": 0.973, "gold": true, "note": "synthetic demo data"}
+{"id": "demo-060", "type": "score", "score": 0.44, "confidence": 0.657, "gold": 0.61, "note": "synthetic demo data"}
+{"id": "demo-061", "type": "choice", "choice": "returns", "confidence": 0.544, "probabilities": {"returns": 0.544, "billing": 0.409, "shipping": 0.047}, "gold": "billing", "note": "synthetic demo data"}
+{"id": "demo-062", "type": "noul", "noul": 0.999, "gold": true, "note": "synthetic demo data"}
+{"id": "demo-063", "type": "score", "score": 0.56, "confidence": 0.756, "gold": 0.54, "note": "synthetic demo data"}
+{"id": "demo-064", "type": "choice", "choice": "shipping", "confidence": 0.552, "probabilities": {"shipping": 0.552, "returns": 0.247, "billing": 0.201}, "gold": "shipping", "note": "synthetic demo data"}
+{"id": "demo-065", "type": "noul", "noul": 0.0, "gold": false, "note": "synthetic demo data"}
+{"id": "demo-066", "type": "score", "score": 0.46, "confidence": 0.832, "gold": 0.65, "note": "synthetic demo data"}
+{"id": "demo-067", "type": "choice", "choice": "billing", "confidence": 0.639, "probabilities": {"billing": 0.639, "returns": 0.211, "shipping": 0.15}, "gold": "billing", "note": "synthetic demo data"}
+{"id": "demo-068", "type": "noul", "noul": 0.845, "note": "synthetic demo data"}
+{"id": "demo-069", "type": "score", "score": 0.24, "confidence": 0.822, "gold": 0.43, "note": "synthetic demo data"}
+{"id": "demo-070", "type": "choice", "choice": "shipping", "confidence": 0.584, "probabilities": {"shipping": 0.584, "returns": 0.278, "billing": 0.138}, "gold": "returns", "note": "synthetic demo data"}
+{"id": "demo-071", "type": "noul", "noul": 0.432, "gold": true, "note": "synthetic demo data"}
+{"id": "demo-072", "type": "score", "score": 0.46, "confidence": 0.834, "gold": 0.47, "note": "synthetic demo data"}
+{"id": "demo-073", "type": "choice", "choice": "returns", "confidence": 1.0, "probabilities": {"returns": 1.0, "billing": 0.0, "shipping": 0.0}, "gold": "returns", "note": "synthetic demo data"}
+{"id": "demo-074", "type": "noul", "noul": 0.779, "gold": true, "note": "synthetic demo data"}
+{"id": "demo-075", "type": "score", "score": 0.49, "confidence": 0.739, "gold": 0.53, "note": "synthetic demo data"}
+{"id": "demo-076", "type": "choice", "choice": "returns", "confidence": 0.595, "probabilities": {"returns": 0.595, "billing": 0.247, "shipping": 0.158}, "gold": "returns", "note": "synthetic demo data"}
+{"id": "demo-077", "type": "noul", "noul": 0.322, "gold": false, "note": "synthetic demo data"}
+{"id": "demo-078", "type": "score", "score": 0.47, "confidence": 0.686, "gold": 0.65, "note": "synthetic demo data"}
+{"id": "demo-079", "type": "choice", "choice": "shipping", "confidence": 0.843, "probabilities": {"shipping": 0.843, "returns": 0.096, "billing": 0.061}, "gold": "shipping", "note": "synthetic demo data"}
+{"id": "demo-080", "type": "noul", "noul": 0.158, "gold": true, "note": "synthetic demo data"}
+{"id": "demo-081", "type": "score", "score": 0.73, "confidence": 0.953, "gold": 0.68, "note": "synthetic demo data"}
+{"id": "demo-082", "type": "choice", "choice": "returns", "confidence": 0.564, "probabilities": {"returns": 0.564, "billing": 0.364, "shipping": 0.072}, "gold": "billing", "note": "synthetic demo data"}
+{"id": "demo-083", "type": "noul", "noul": 0.983, "gold": true, "note": "synthetic demo data"}
+{"id": "demo-084", "type": "score", "score": 0.24, "confidence": 0.994, "gold": 0.27, "note": "synthetic demo data"}
+{"id": "demo-085", "type": "choice", "choice": "returns", "confidence": 0.669, "probabilities": {"returns": 0.669, "billing": 0.29, "shipping": 0.041}, "note": "synthetic demo data"}
+{"id": "demo-086", "type": "noul", "noul": 0.764, "gold": true, "note": "synthetic demo data"}
+{"id": "demo-087", "type": "score", "score": 0.65, "confidence": 0.983, "gold": 0.65, "note": "synthetic demo data"}
+{"id": "demo-088", "type": "choice", "choice": "shipping", "confidence": 0.594, "probabilities": {"shipping": 0.594, "returns": 0.338, "billing": 0.068}, "gold": "shipping", "note": "synthetic demo data"}
+{"id": "demo-089", "type": "noul", "noul": 0.023, "gold": false, "note": "synthetic demo data"}
+{"id": "demo-090", "type": "score", "score": 0.39, "confidence": 0.92, "gold": 0.43, "note": "synthetic demo data"}
+{"id": "demo-091", "type": "choice", "choice": "billing", "confidence": 0.999, "probabilities": {"billing": 0.999, "returns": 0.001, "shipping": 0.0}, "gold": "billing", "note": "synthetic demo data"}
+{"id": "demo-092", "type": "noul", "noul": 0.902, "gold": true, "note": "synthetic demo data"}
+{"id": "demo-093", "type": "score", "score": 0.75, "confidence": 0.533, "gold": 0.74, "note": "synthetic demo data"}
+{"id": "demo-094", "type": "choice", "choice": "billing", "confidence": 0.6, "probabilities": {"billing": 0.6, "returns": 0.206, "shipping": 0.194}, "gold": "billing", "note": "synthetic demo data"}
+{"id": "demo-095", "type": "noul", "noul": 0.673, "gold": true, "note": "synthetic demo data"}
+{"id": "demo-096", "type": "score", "score": 0.69, "confidence": 0.885, "gold": 0.53, "note": "synthetic demo data"}
+{"id": "demo-097", "type": "choice", "choice": "shipping", "confidence": 0.98, "probabilities": {"shipping": 0.98, "returns": 0.014, "billing": 0.006}, "gold": "shipping", "note": "synthetic demo data"}
+{"id": "demo-098", "type": "noul", "noul": 0.075, "gold": false, "note": "synthetic demo data"}
+{"id": "demo-099", "type": "score", "score": 0.36, "confidence": 0.972, "gold": 0.36, "note": "synthetic demo data"}
+{"id": "demo-100", "type": "choice", "choice": "shipping", "confidence": 0.992, "probabilities": {"shipping": 0.992, "returns": 0.007, "billing": 0.001}, "gold": "shipping", "note": "synthetic demo data"}
+{"id": "demo-101", "type": "noul", "noul": 0.995, "gold": true, "note": "synthetic demo data"}
+{"id": "demo-102", "type": "score", "score": 0.76, "confidence": 0.92, "note": "synthetic demo data"}
+{"id": "demo-103", "type": "choice", "choice": "returns", "confidence": 0.985, "probabilities": {"returns": 0.985, "billing": 0.013, "shipping": 0.002}, "gold": "returns", "note": "synthetic demo data"}
+{"id": "demo-104", "type": "noul", "noul": 0.526, "gold": true, "note": "synthetic demo data"}
+{"id": "demo-105", "type": "score", "score": 0.52, "confidence": 0.556, "gold": 0.36, "note": "synthetic demo data"}
+{"id": "demo-106", "type": "choice", "choice": "billing", "confidence": 0.873, "probabilities": {"billing": 0.873, "returns": 0.081, "shipping": 0.046}, "gold": "billing", "note": "synthetic demo data"}
+{"id": "demo-107", "type": "noul", "noul": 0.999, "gold": true, "note": "synthetic demo data"}
+{"id": "demo-108", "type": "score", "score": 0.31, "confidence": 0.705, "gold": 0.33, "note": "synthetic demo data"}
+{"id": "demo-109", "type": "choice", "choice": "shipping", "confidence": 0.554, "probabilities": {"shipping": 0.554, "returns": 0.3, "billing": 0.146}, "gold": "shipping", "note": "synthetic demo data"}
+{"id": "demo-110", "type": "noul", "noul": 0.849, "gold": false, "note": "synthetic demo data"}
+{"id": "demo-111", "type": "score", "score": 0.79, "confidence": 0.843, "gold": 0.77, "note": "synthetic demo data"}
+{"id": "demo-112", "type": "choice", "choice": "shipping", "confidence": 0.634, "probabilities": {"shipping": 0.634, "returns": 0.203, "billing": 0.163}, "gold": "returns", "note": "synthetic demo data"}
+{"id": "demo-113", "type": "noul", "noul": 0.491, "gold": true, "note": "synthetic demo data"}
+{"id": "demo-114", "type": "score", "score": 0.73, "confidence": 1.0, "gold": 0.71, "note": "synthetic demo data"}
+{"id": "demo-115", "type": "choice", "choice": "billing", "confidence": 0.996, "probabilities": {"billing": 0.996, "returns": 0.003, "shipping": 0.001}, "gold": "billing", "note": "synthetic demo data"}
+{"id": "demo-116", "type": "noul", "noul": 0.747, "gold": true, "note": "synthetic demo data"}
+{"id": "demo-117", "type": "score", "score": 0.29, "confidence": 0.938, "gold": 0.31, "note": "synthetic demo data"}
+{"id": "demo-118", "type": "choice", "choice": "shipping", "confidence": 0.948, "probabilities": {"shipping": 0.948, "returns": 0.033, "billing": 0.019}, "gold": "returns", "note": "synthetic demo data"}
+{"id": "demo-119", "type": "noul", "noul": 0.998, "note": "synthetic demo data"}
+{"id": "demo-120", "type": "score", "score": 0.25, "confidence": 0.972, "gold": 0.26, "note": "synthetic demo data"}
+</script>
+
+<script id="core">
+// Same rules as decision_gate.py. Pure functions, no DOM.
+const Gate = (() => {
+  const isObject = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+  const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+  const round12 = v => Math.round(v * 1e12) / 1e12;
+
+  function number(v, name, unit) {
+    if (typeof v !== 'number' || !Number.isFinite(v)) throw new Error(`'${name}' must be a finite number`);
+    if (unit && (v < 0 || v > 1)) throw new Error(`'${name}' must be between 0 and 1, got ${v}`);
+  }
+  function validate(r) {
+    if (!isObject(r)) throw new Error('record must be a JSON object');
+    if (typeof r.id !== 'string' || !r.id) throw new Error("'id' must be a non-empty string");
+    const gold = r.gold ?? null;
+    if (r.type === 'choice') {
+      if (typeof r.choice !== 'string' || !r.choice) throw new Error("'choice' must be a non-empty string");
+      number(r.confidence, 'confidence', true);
+      const p = r.probabilities ?? null;
+      if (p !== null) {
+        if (!isObject(p)) throw new Error("'probabilities' must be an object");
+        for (const [k, v] of Object.entries(p)) number(v, `probabilities.${k}`, true);
+        if (!has(p, r.choice)) throw new Error("'probabilities' has no entry for the chosen label");
+        const total = Object.values(p).reduce((a, b) => a + b, 0);
+        if (Math.abs(total - 1) > 0.02) throw new Error(`'probabilities' must sum to 1, got ${total.toFixed(4)}`);
+      }
+      if (gold !== null && typeof gold !== 'string') throw new Error("'gold' for a choice must be a string");
+    } else if (r.type === 'noul') {
+      number(r.noul, 'noul', true);
+      if (gold !== null && typeof gold !== 'boolean') throw new Error("'gold' for a noul must be true or false");
+    } else if (r.type === 'score') {
+      number(r.score, 'score');
+      number(r.confidence, 'confidence', true);
+      if (gold !== null) number(gold, 'gold');
+    } else throw new Error("'type' must be 'choice', 'noul' or 'score'");
+    return r;
+  }
+  function parse(text) {
+    const records = [];
+    text.replace(/^\uFEFF/, '').split('\n').forEach((line, i) => {
+      if (!line.trim()) return;
+      try { records.push(validate(JSON.parse(line))); }
+      catch (e) { throw new Error(`line ${i + 1}: ${e.message}`); }
+    });
+    if (!records.length) throw new Error('no records in input');
+    return records;
+  }
+  const confidence = r => round12(r.type === 'noul' ? Math.max(r.noul, 1 - r.noul) : r.confidence);
+  function isCorrect(r, tolerance) {
+    if ((r.gold ?? null) === null) return null;
+    if (r.type === 'choice') return r.choice === r.gold;
+    if (r.type === 'noul') return (r.noul >= 0.5) === r.gold;
+    return round12(Math.abs(r.score - r.gold)) <= tolerance;
+  }
+  const route = (r, accept, review) => {
+    const c = confidence(r);
+    if (c >= accept) return ['accept', `confidence ${c} >= accept ${accept}`];
+    if (c >= review) return ['review', `review ${review} <= confidence ${c} < accept ${accept}`];
+    return ['reject', `confidence ${c} < review ${review}`];
+  };
+  function calibration(records, tolerance) {
+    const bins = Array.from({length: 10}, (_, i) => ({low: i / 10, n: 0, conf: 0, right: 0}));
+    for (const r of records) {
+      const ok = isCorrect(r, tolerance);
+      if (ok === null) continue;
+      const c = confidence(r), b = bins[Math.min(Math.floor(c * 10), 9)];
+      b.n++; b.conf += c; b.right += ok ? 1 : 0;
+    }
+    const total = bins.reduce((a, b) => a + b.n, 0);
+    let ece = 0;
+    for (const b of bins) if (b.n) {
+      b.confidence = b.conf / b.n; b.accuracy = b.right / b.n;
+      ece += b.n / total * Math.abs(b.accuracy - b.confidence);
+    }
+    return {n: total, ece: total ? ece : null, bins};
+  }
+  return {parse, confidence, isCorrect, route, calibration};
+})();
+</script>
+
+<script id="ui">
+const $ = id => document.getElementById(id);
+const SHOWN = 500;
+let records = null, routed = [];
+
+const pct = v => v === null ? 'n/a' : (v * 100).toFixed(1) + '%';
+
+function svg(tag, attrs, text) {
+  const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const k in attrs) el.setAttribute(k, attrs[k]);
+  if (text !== undefined) el.textContent = text;
+  return el;
+}
+
+function drawChart(bins) {
+  const nodes = [], x = i => 36 + i * 32, y = v => 200 - v * 180;
+  for (const v of [0, 0.5, 1]) {
+    nodes.push(svg('line', {x1: 36, x2: 356, y1: y(v), y2: y(v), stroke: '#2a2a2e'}));
+    nodes.push(svg('text', {x: 4, y: y(v) + 4}, v * 100 + '%'));
+  }
+  bins.forEach((b, i) => {
+    nodes.push(svg('text', {x: x(i) + 16, y: 216, 'text-anchor': 'middle'}, b.low.toFixed(1)));
+    nodes.push(svg('text', {x: x(i) + 16, y: 232, 'text-anchor': 'middle'}, b.n));
+    if (!b.n) return;
+    const bar = svg('rect', {x: x(i) + 4, y: y(b.accuracy), width: 24, height: b.accuracy * 180, fill: '#FFD60A', opacity: 0.85});
+    bar.append(svg('title', {}, `accuracy ${pct(b.accuracy)}, mean confidence ${pct(b.confidence)}, n=${b.n}`));
+    nodes.push(bar, svg('line', {x1: x(i) + 1, x2: x(i) + 31, y1: y(b.confidence), y2: y(b.confidence), stroke: '#fff', 'stroke-width': 3}));
+  });
+  $('chart').replaceChildren(...nodes);
+}
+
+function render() {
+  const accept = Number($('accept').value), review = Number($('review').value);
+  $('acceptValue').textContent = accept.toFixed(2);
+  $('reviewValue').textContent = review.toFixed(2);
+  $('results').hidden = !records;
+  if (!records) return;
+  const raw = $('tolerance').value, tolerance = raw === '' || !(Number(raw) >= 0) ? 0.1 : Number(raw);
+  const counts = {accept: 0, review: 0, reject: 0};
+  let graded = 0, right = 0;
+  routed = records.map(r => {
+    const [name, reason] = Gate.route(r, accept, review);
+    counts[name]++;
+    const ok = Gate.isCorrect(r, tolerance);
+    if (name === 'accept' && ok !== null) { graded++; right += ok ? 1 : 0; }
+    return {record: r, route: name, reason, ok};
+  });
+  $('nAccept').textContent = counts.accept;
+  $('nReview').textContent = counts.review;
+  $('nReject').textContent = counts.reject;
+  $('accuracy').textContent = pct(graded ? right / graded : null);
+  $('accuracyNote').textContent = graded ? `${graded - right} wrong of ${graded} with gold` : 'no accepted records with gold';
+  const cal = Gate.calibration(records, tolerance);
+  $('ece').textContent = cal.ece === null ? 'n/a' : cal.ece.toFixed(4);
+  $('eceNote').textContent = `${cal.n} of ${records.length} records have gold`;
+  drawChart(cal.bins);
+  $('tableNote').textContent = routed.length > SHOWN
+    ? `Showing the first ${SHOWN} of ${routed.length}. The download has all of them.` : `${routed.length} records`;
+  $('rows').replaceChildren(...routed.slice(0, SHOWN).map(({record: r, route, reason, ok}) => {
+    const tr = document.createElement('tr');
+    const answer = r.type === 'choice' ? r.choice : r.type === 'noul' ? `p(yes) ${r.noul}` : r.score;
+    const cells = [r.id, r.type, answer, Gate.confidence(r), r.gold ?? '', ok === null ? '' : ok ? 'yes' : 'no', route];
+    for (const value of cells) tr.insertCell().textContent = String(value);
+    tr.lastChild.className = route;
+    tr.title = reason;
+    return tr;
+  }));
+}
+
+function run(isDemo) {
+  $('badge').hidden = !isDemo;
+  $('error').textContent = '';
+  try { records = Gate.parse($('input').value); }
+  catch (e) { records = null; $('error').textContent = e.message; }
+  render();
+}
+
+function loadDemo() {
+  $('input').value = $('demo').textContent.trim() + '\n';
+  run(true);
+}
+
+$('run').onclick = () => run($('input').value.includes('synthetic demo data'));
+$('load').onclick = loadDemo;
+$('input').oninput = () => { records = null; $('badge').hidden = true; $('error').textContent = 'Text changed. Press "Run on this text".'; render(); };
+$('file').onchange = async e => {
+  const file = e.target.files[0];
+  if (!file) return;
+  $('input').value = await file.text();
+  e.target.value = '';
+  run($('input').value.includes('synthetic demo data'));
+};
+$('accept').oninput = () => {
+  if (Number($('review').value) > Number($('accept').value)) $('review').value = $('accept').value;
+  render();
+};
+$('review').oninput = () => {
+  if (Number($('review').value) > Number($('accept').value)) $('accept').value = $('review').value;
+  render();
+};
+$('tolerance').oninput = render;
+$('download').onclick = () => {
+  const text = routed.map(x => JSON.stringify({...x.record, route: x.route, reason: x.reason}) + '\n').join('');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], {type: 'application/jsonl'}));
+  a.download = 'routed.jsonl';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+};
+loadDemo();
+</script>
+</body>
+</html>
